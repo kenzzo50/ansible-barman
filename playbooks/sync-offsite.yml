@@ -106,21 +106,21 @@
             rclone --config "$RCLONE_CFG" --bind 0.0.0.0 mkdir "$DST" || true
             rclone --config "$RCLONE_CFG" --bind 0.0.0.0 copy --drive-chunk-size 128M --drive-pacer-min-sleep 100ms --retries 5 --low-level-retries 15 {{ offsite_dir }}/{{ archive_name }} "$DST/"
             rclone --config "$RCLONE_CFG" --bind 0.0.0.0 copy --retries 5 {{ offsite_dir }}/{{ archive_name }}.sha256 "$DST/"
-            python3 - << 'PYPRUNE'
-            import subprocess
-            cfg = "/home/ers/.config/rclone/rclone.conf"
-            dst = "{{ gdrive_pg17_dir }}"
-            keep = int("{{ offsite_retention }}")
-            r = subprocess.run(["rclone", "--config", cfg, "--bind", "0.0.0.0", "lsf", "--files-only", f"{dst}/"], capture_output=True, text=True, timeout=90)
-            if r.returncode == 0:
-                files = [f.strip() for f in r.stdout.splitlines() if f.strip()]
-                mains = sorted([f for f in files if f.startswith("barman_offsite_") and f.endswith(".tar.gz")], reverse=True)
-                keep_set = set(mains[:keep]) | {f"{m}.sha256" for m in mains[:keep]}
-                for f in files:
-                    if f.startswith("barman_offsite_") and f not in keep_set:
-                        subprocess.run(["rclone", "--config", cfg, "--bind", "0.0.0.0", "deletefile", f"{dst}/{f}"], timeout=90, check=False)
-                        print("Removido antigo GDrive PG17:", f)
-            PYPRUNE
+          python3 - << 'PYPRUNE'
+          import subprocess
+          cfg = "/home/ers/.config/rclone/rclone.conf"
+          dst = "{{ gdrive_pg17_dir }}"
+          keep = int("{{ offsite_retention }}")
+          r = subprocess.run(["rclone", "--config", cfg, "--bind", "0.0.0.0", "lsf", "--files-only", f"{dst}/"], capture_output=True, text=True, timeout=90)
+          if r.returncode == 0:
+              files = [f.strip() for f in r.stdout.splitlines() if f.strip()]
+              mains = sorted([f for f in files if f.startswith("barman_offsite_") and f.endswith(".tar.gz")], reverse=True)
+              keep_set = set(mains[:keep]) | {f"{m}.sha256" for m in mains[:keep]}
+              for f in files:
+                  if f.startswith("barman_offsite_") and f not in keep_set:
+                      subprocess.run(["rclone", "--config", cfg, "--bind", "0.0.0.0", "deletefile", f"{dst}/{f}"], timeout=90, check=False)
+                      print("Removido antigo GDrive PG17:", f)
+          PYPRUNE
             chown ers:ers "$RCLONE_CFG" && chmod 600 "$RCLONE_CFG" || true
             echo "GDRIVE_PG17_OK"
           fi
