@@ -7,8 +7,8 @@ pipeline {
     }
 
     triggers {
-        // Agendamento diário às 03:00 da madrugada
-        cron('0 3 * * *')
+        // Agendamento diário às 05:30 BRT (fora das janelas 01:00 Barman, 02:00-04:00 Vacuum e 05:00 Volumes DR)
+        cron('30 5 * * *')
     }
 
     stages {
@@ -37,15 +37,21 @@ pipeline {
                 sshagent(credentials: ['ssh-ubuntu']) {
                     script {
                         def snapshotInfo = sh(
-                            script: """ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "ls -lh /var/backups/infra-snapshots/infra_full_snapshot_*.tar.gz | tail -n 1 | awk '{print \\\$9, \\\$5}'" """,
+                            script: """ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "ls -1t /var/backups/infra-snapshots/*snapshot_*.tar.gz | head -n 1 | xargs -r ls -lh | awk '{print \\\$9, \\\$5}'" """,
                             returnStdout: true
                         ).trim()
                         def dotfilesInfo = sh(
-                            script: """ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "ls -lh /var/backups/infra-snapshots/home_dotfiles_*.tar.gz.enc | tail -n 1 | awk '{print \\\$9, \\\$5}'" """,
+                            script: """ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "ls -1t /var/backups/infra-snapshots/*home_dotfiles_*.tar.gz.enc | head -n 1 | xargs -r ls -lh | awk '{print \\\$9, \\\$5}'" """,
+                            returnStdout: true
+                        ).trim()
+                        def hostLabel = sh(
+                            script: """ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "if [ -d /home/ers/devops-stack ] && docker inspect contabo_influxdb >/dev/null 2>&1; then echo 'Contabo VPS (DevOps + Growth Stack)'; else echo 'Ubuntu Local'; fi" """,
                             returnStdout: true
                         ).trim()
                         env.SNAPSHOT_DETAILS = snapshotInfo
                         env.DOTFILES_DETAILS = dotfilesInfo
+                        env.HOST_LABEL = hostLabel
+                        echo "Ambiente: ${env.HOST_LABEL}"
                         echo "Último snapshot gerado: ${env.SNAPSHOT_DETAILS}"
                         echo "Último dotfiles cifrado gerado: ${env.DOTFILES_DETAILS}"
                     }
@@ -58,40 +64,39 @@ pipeline {
         success {
             script {
                 mail to: env.MAIL_TO,
-                     subject: "🛡️ [Disaster Recovery] Snapshot Completo e Dotfiles Cifrados Salvos na Nuvem!",
+                     subject: "🛡️ [Disaster Recovery — ${env.HOST_LABEL}] Snapshot Completo e Dotfiles Cifrados Salvos na Nuvem!",
                      body: """Prezado Administrador,
 
-O Backup Consolidado de Disaster Recovery de toda a sua infraestrutura e dotfiles pessoais foi concluído e transmitido com sucesso para o Cloudflare R2 e processado para o Google Drive!
+O Backup Consolidado de Disaster Recovery (${env.HOST_LABEL}) e dotfiles cifrados foi concluído e transmitido com sucesso para o Cloudflare R2 e Google Drive!
 
 =======================================================
 RESUMO DO DISASTER RECOVERY MULTI-NUVEM
 =======================================================
+• Ambiente Detectado: ${env.HOST_LABEL}
 • Snapshot de Infraestrutura: ${env.SNAPSHOT_DETAILS}
 • Pacote Dotfiles & Chaves: ${env.DOTFILES_DETAILS} (Criptografado AES-256 com Vault Pass)
-• Destinos na Nuvem:
-  - Primário: Cloudflare R2 (Bucket 'ers-barman-backups' / prefixo 'infra-snapshots/')
-  - Redundância Secundária: Google Drive ('ers-infra-backups/' via rclone)
+• Destinos na Nuvem (3-2-1 com retenção exata de 3 cópias):
+  - Primário: Cloudflare R2 (Bucket 'ers-barman-backups' — prefixo dedicado por host)
+  - Secundário: Google Drive ('ERS-CloudOps/' via rclone dedicado)
 • Formato: Pacotes compactados tar.gz / tar.gz.enc + Checksums SHA256
-• Retenção Automática: Últimos 3 snapshots na nuvem e no host local
 • Jenkins Build: ${env.BUILD_URL}
 
-COMPACTAÇÃO E SERVIÇOS SALVOS NO SNAPSHOT:
-1. PostgreSQL 17 (pg_dumpall de todos os 9 bancos: nexus3, zabbix7, grafana11, migration, keycloak, n8n_db, typebot_db, evolution_db, terraform_security)
-2. MySQL 9.0 (mysqldump completo: gitea1_22 e mysql_app_db)
-3. OpenLDAP (slapcat completo: schema config e diretório ou=users,dc=erscloudops,dc=org)
-4. Jenkins CI/CD (Jobs, Pipelines, Users, Secrets e Credentials)
-5. Gerrit Code Review (Repositórios Bare, Reviews, Históricos e Configurações)
-6. Gitea (Configurações, Chaves SSH e Repositórios)
-7. InfluxDB (Backup portátil da base de métricas 'telegraf')
-8. Dotfiles & Chaves (/home/ers: .ssh, .gnupg, .docker, .ansible_vault_pass, .cntb.yaml, .jira_config, .gitconfig, etc. cifrados)
-9. Manifesto de integridade com lista de contêineres e hashes SHA256
+CONTEÚDO DO SNAPSHOT (CONTABO DEVOPS + GROWTH / UBUNTU LOCAL):
+• OpenLDAP (slapcat completo: config + diretório ou=users,dc=erscloudops,dc=org)
+• Jenkins CI/CD (Jobs, Pipelines, Users, Secrets, Credentials, userContent)
+• Gerrit Code Review (gerrit_etc + repositórios bare gerrit_git)
+• Gitea (conf, templates, public, jwt, ssh e repositórios)
+• Growth Stack (Dify, Cal.com, Listmonk, Uptime Kuma) + DevOps Stack configs (na Contabo)
+• InfluxDB (backup portátil contabo_influxdb / tf_influxdb)
+• Dotfiles & Chaves (/home/ers cifrado AES-256-CBC PBKDF2)
+• Manifesto de integridade com lista de contêineres e hashes SHA256
 
 COMO RESTAURAR OS DOTFILES E CHAVES:
-openssl enc -d -aes-256-cbc -pbkdf2 -in home_dotfiles_*.tar.gz.enc -out home_dotfiles.tar.gz -pass file:~/.ansible_vault_pass
+openssl enc -d -aes-256-cbc -pbkdf2 -in *home_dotfiles_*.tar.gz.enc -out home_dotfiles.tar.gz -pass file:~/.ansible_vault_pass
 tar -xzf home_dotfiles.tar.gz -C /home/ers/
 
 Atenciosamente,
-Jenkins CI/CD — CloudOps Lab
+Jenkins CI/CD — ERS CloudOps
 """
             }
         }
@@ -106,7 +111,7 @@ Por favor, verifique os logs do build no Jenkins:
 ${env.BUILD_URL}
 
 Atenciosamente,
-Jenkins CI/CD — CloudOps Lab
+Jenkins CI/CD — ERS CloudOps
 """
             }
         }
