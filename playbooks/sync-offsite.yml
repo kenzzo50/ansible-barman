@@ -24,6 +24,7 @@
 
     - name: "[Contabo PG18] Validar integridade do backup 3-2-1 diário (Local + R2 + Google Drive) e rodar fallback se >24h"
       ansible.builtin.shell:
+        executable: /bin/bash
         cmd: |
           set -euo pipefail
           LAST_BID=$(/usr/local/bin/barman list-backup contabo_pg18 | grep -v ' - FAILED' | head -n 1 | awk '{print $2}')
