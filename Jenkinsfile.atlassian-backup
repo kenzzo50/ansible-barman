@@ -1,0 +1,85 @@
+pipeline {
+    agent any
+
+    environment {
+        HOST_WORKSPACE = '/home/ers/workspace/ansible-barman'
+        MAIL_TO = 'kenzzo50@gmail.com'
+    }
+
+    triggers {
+        // Backup semanal todo Domingo às 06:00 BRT (fora das janelas diárias 01:00..05:30)
+        cron('0 6 * * 0')
+    }
+
+    stages {
+        stage('Sincronizar Repositório') {
+            steps {
+                sshagent(credentials: ['ssh-ubuntu']) {
+                    sh """
+                    ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "cd ${HOST_WORKSPACE} && git fetch origin && git reset --hard origin/main"
+                    """
+                }
+            }
+        }
+
+        stage('Exportar Jira + Confluence e Replicar 3-2-1 (Keep=1)') {
+            steps {
+                sshagent(credentials: ['ssh-ubuntu']) {
+                    sh """
+                    ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "python3 ${HOST_WORKSPACE}/scripts/atlassian_backup_321.py"
+                    """
+                }
+            }
+        }
+
+        stage('Coletar Resumo do Backup') {
+            steps {
+                sshagent(credentials: ['ssh-ubuntu']) {
+                    script {
+                        def summary = sh(
+                            script: """ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "cat /var/backups/atlassian/LAST_BACKUP_SUMMARY.json" """,
+                            returnStdout: true
+                        ).trim()
+                        env.BACKUP_SUMMARY = summary
+                        echo "Resumo final:\n${summary}"
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            mail to: env.MAIL_TO,
+                 subject: "📦 [Backup Semanal 3-2-1] Jira + Confluence Atualizado (1 Cópia Única)",
+                 body: """Prezado Administrador,
+
+O Backup Semanal 3-2-1 do Jira Cloud (OCPE) e Confluence Cloud (DDS) foi concluído com sucesso!
+Regra aplicada: o novo backup substituiu o anterior após validação SHA-256, mantendo exatamente 1 cópia atualizada em cada destino:
+
+• Local Contabo:   /var/backups/atlassian/
+• Cloudflare R2:   ers-barman-backups/atlassian-backup/
+• Google Drive:    ERS-CloudOps/02_Backups_Contabo_VPS/Atlassian_Jira_Confluence/
+• Jenkins Build:   ${env.BUILD_URL}
+
+Resumo JSON:
+${env.BACKUP_SUMMARY}
+
+Atenciosamente,
+Jenkins CI/CD — ERS CloudOps
+"""
+        }
+        failure {
+            mail to: env.MAIL_TO,
+                 subject: "🚨 [Backup Semanal 3-2-1] FALHA no Backup Jira + Confluence (#${env.BUILD_NUMBER})",
+                 body: """Prezado Administrador,
+
+O job semanal kenzzo-atlassian-backup-weekly falhou na Contabo VPS.
+Verifique o console em: ${env.BUILD_URL}console
+
+Atenciosamente,
+Jenkins CI/CD — ERS CloudOps
+"""
+        }
+    }
+}
