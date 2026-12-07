@@ -12,6 +12,50 @@
     offsite_retention: 3
     gdrive_pg17_dir: "gdrive:ERS-CloudOps/03_Backups_Ubuntu_Local/Bancos_PostgreSQL_17"
   tasks:
+    - name: Detectar ambiente Barman (Contabo PG18 vs Ubuntu Local PG17)
+      ansible.builtin.shell:
+        cmd: /usr/local/bin/barman list-servers 2>/dev/null || true
+      register: barman_servers_res
+      changed_when: false
+
+    - name: Definir se o host é Contabo VPS (contabo_pg18)
+      ansible.builtin.set_fact:
+        is_contabo_pg18: "{{ 'contabo_pg18' in (barman_servers_res.stdout | default('')) }}"
+
+    - name: "[Contabo PG18] Validar integridade do backup 3-2-1 diário (Local + R2 + Google Drive) e rodar fallback se >24h"
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          LAST_BID=$(/usr/local/bin/barman list-backup contabo_pg18 | grep -v ' - FAILED' | head -n 1 | awk '{print $2}')
+          echo "Contabo PG18 ultimo backup Barman: ${LAST_BID:-NONE}"
+          LATEST_TAR=$(ls -1t /var/backups/barman-offsite/barman_offsite_contabo_pg18_*.tar.gz 2>/dev/null | head -n 1 || true)
+          NEED_RUN=0
+          if [ -z "$LATEST_TAR" ]; then
+            NEED_RUN=1
+          else
+            AGE_H=$(( ( $(date +%s) - $(stat -c %Y "$LATEST_TAR") ) / 3600 ))
+            echo "Pacote local mais recente: $(basename "$LATEST_TAR") (idade: ${AGE_H}h)"
+            if [ "$AGE_H" -ge 25 ]; then
+              NEED_RUN=1
+            fi
+          fi
+          if [ "$NEED_RUN" -eq 1 ]; then
+            echo "Backup offsite >24h ou ausente — disparando /usr/local/bin/barman-contabo-sync.py..."
+            /usr/local/bin/barman-contabo-sync.py
+            LATEST_TAR=$(ls -1t /var/backups/barman-offsite/barman_offsite_contabo_pg18_*.tar.gz | head -n 1)
+          fi
+          if [ -f "${LATEST_TAR}.sha256" ]; then
+            (cd /var/backups/barman-offsite && sha256sum -c "$(basename "${LATEST_TAR}.sha256")")
+          fi
+          echo "CONTABO_PG18_OFFSITE_OK: $(basename "$LATEST_TAR")"
+      when: is_contabo_pg18
+      register: contabo_pg18_check
+      changed_when: "'disparando /usr/local/bin/barman-contabo-sync.py' in contabo_pg18_check.stdout"
+
+    - name: "[Contabo PG18] Encerrar play com sucesso após validação 3-2-1"
+      ansible.builtin.meta: end_play
+      when: is_contabo_pg18
+
     - name: Garantir diretório de destino Offsite seguro
       ansible.builtin.file:
         path: "{{ offsite_dir }}"

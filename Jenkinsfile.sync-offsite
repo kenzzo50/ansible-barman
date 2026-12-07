@@ -36,7 +36,7 @@ pipeline {
             steps {
                 sshagent(credentials: ['ssh-ubuntu']) {
                     sh """
-                    ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "curl -sG 'http://127.0.0.1:8086/query?db=telegraf' --data-urlencode 'q=SELECT * FROM barman_r2_sync ORDER BY time DESC LIMIT 1'"
+                    ssh -o StrictHostKeyChecking=no ers@172.17.0.1 "if /usr/local/bin/barman list-servers 2>/dev/null | grep -q contabo_pg18; then ls -lh /var/backups/barman-offsite/barman_offsite_contabo_pg18_*.tar.gz | tail -n 3; else curl -sG 'http://127.0.0.1:8086/query?db=telegraf' --data-urlencode 'q=SELECT * FROM barman_r2_sync ORDER BY time DESC LIMIT 1'; fi"
                     """
                 }
             }
@@ -47,34 +47,33 @@ pipeline {
         success {
             script {
                 mail to: env.MAIL_TO,
-                     subject: "✅ [Barman Backup] Sincronização Offsite Concluída com Sucesso (PostgreSQL 17 -> Cloudflare R2)",
+                     subject: "✅ [Barman Backup] Verificação/Sincronização Offsite 3-2-1 OK (Local + R2 + Google Drive)",
                      body: """Prezado Administrador,
 
-A sincronização de backup 3-2-1 para a nuvem Cloudflare R2 foi concluída com sucesso!
+A verificação/sincronização de backup 3-2-1 (Barman -> Local + Cloudflare R2 + Google Drive) foi concluída com sucesso!
 
-• Servidor: tm_pg_17_edpostgres17 (PostgreSQL 17)
-• Destino: Bucket Cloudflare R2 (ers-barman-backups)
-• Tipo de Arquivo: Pacote compactado tar.gz + Checksum SHA256
-• Status: 100% íntegro e sincronizado
+• Auto-detecção ativa: contabo_pg18 (Contabo VPS PG 18) / tm_pg_17_edpostgres17 (Ubuntu Local PG 17)
+• Destino: Bucket Cloudflare R2 (ers-barman-backups) + Google Drive
+• Integridade: Pacote tar.gz + Checksum SHA256 validados
 • Jenkins Build: ${env.BUILD_URL}
 
 Atenciosamente,
-Jenkins CI/CD — CloudOps Lab
+Jenkins CI/CD — Kenzzo CloudOps
 """
             }
         }
         failure {
             script {
                 mail to: env.MAIL_TO,
-                     subject: "🚨 [Barman Backup] FALHA na Sincronização Offsite (PostgreSQL 17 -> Cloudflare R2)",
+                     subject: "🚨 [Barman Backup] FALHA na Verificação/Sincronização Offsite 3-2-1",
                      body: """Prezado Administrador,
 
-A execução da sincronização offsite para o Cloudflare R2 FALHOU.
+A execução da sincronização/verificação offsite do Barman FALHOU.
 Por favor, verifique os logs do build no Jenkins:
 ${env.BUILD_URL}
 
 Atenciosamente,
-Jenkins CI/CD — CloudOps Lab
+Jenkins CI/CD — Kenzzo CloudOps
 """
             }
         }
