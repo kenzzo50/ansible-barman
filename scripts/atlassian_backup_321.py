@@ -69,26 +69,28 @@ def export_jira(base_url: str, headers: dict, out_dir: Path) -> dict:
     proj_list = projects.get("values", [])
     (out_dir / "projects.json").write_text(json.dumps(proj_list, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    # Jira API v3 (/rest/api/3/search/jql) exige JQL limitada (bounded query)
+    proj_keys = [p.get("key") for p in proj_list if p.get("key")]
+    if proj_keys:
+        jql = "project IN (" + ",".join(f'"{k}"' for k in proj_keys) + ") ORDER BY key ASC"
+    else:
+        jql = 'created >= "2000-01-01" ORDER BY key ASC'
+
     issues = []
     next_token = None
+    post_headers = {**headers, "Content-Type": "application/json"}
     while True:
-        params = {
-            "jql": "ORDER BY key ASC",
-            "maxResults": 100,
-            "fields": "*all",
-        }
+        body = {"jql": jql, "maxResults": 100, "fields": ["*all"]}
         if next_token:
-            params["nextPageToken"] = next_token
-        try:
-            res = api_get(base_url, "/rest/api/3/search/jql", headers, params)
-        except urllib.error.HTTPError:
-            # Fallback para endpoint clássico se necessário
-            res = api_get(base_url, "/rest/api/3/search", headers, {"jql": "ORDER BY key ASC", "maxResults": 100, "startAt": len(issues)})
-            batch = res.get("issues", [])
-            issues.extend(batch)
-            if len(issues) >= res.get("total", 0) or not batch:
-                break
-            continue
+            body["nextPageToken"] = next_token
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/rest/api/3/search/jql",
+            data=json.dumps(body).encode("utf-8"),
+            headers=post_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
         batch = res.get("issues", [])
         issues.extend(batch)
         next_token = res.get("nextPageToken")
