@@ -277,13 +277,17 @@
         cmd: |
           python3 - << 'PYR2'
           import os, boto3
+          from botocore.exceptions import ClientError
+          from boto3.exceptions import S3UploadFailedError
+
           s3 = boto3.client(
               "s3",
-              endpoint_url="{{ r2_endpoint }}",
-              aws_access_key_id="{{ r2_access_key }}",
-              aws_secret_access_key="{{ r2_secret_key }}",
+              endpoint_url=os.environ["R2_ENDPOINT"],
+              aws_access_key_id=os.environ["R2_ACCESS_KEY"],
+              aws_secret_access_key=os.environ["R2_SECRET_KEY"],
               region_name="auto"
           )
+          bucket = "{{ r2_bucket }}"
           archive = "{{ snapshot_dir }}/{{ archive_name }}"
           checksum = "{{ snapshot_dir }}/{{ archive_name }}.sha256"
           dotfiles = "{{ snapshot_dir }}/{{ dotfiles_archive_name }}"
@@ -293,38 +297,65 @@
           dot_pref = "{{ dotfiles_prefix }}"
           keep = int("{{ r2_infra_retention }}")
 
+          def upload_idempotent(local_path, key):
+              expected_size = os.path.getsize(local_path)
+              try:
+                  s3.upload_file(local_path, bucket, key)
+              except (S3UploadFailedError, ClientError) as exc:
+                  if "ObjectLockedByBucketPolicy" not in str(exc):
+                      raise
+                  # Retry transparente do boto3 após o R2 já ter gravado e travado o objeto (Bucket Lock 48h)
+                  head = s3.head_object(Bucket=bucket, Key=key)
+                  if head.get("ContentLength") == expected_size:
+                      print(f"[WARN] {key} já gravado e travado pelo Bucket Lock após retry ({expected_size} bytes OK).")
+                  else:
+                      raise
+
+          def delete_if_unlocked(key, label):
+              try:
+                  s3.delete_object(Bucket=bucket, Key=key)
+                  print(f"Removido {label} antigo no R2:", key)
+              except ClientError as exc:
+                  code = exc.response.get("Error", {}).get("Code", "")
+                  if code == "ObjectLockedByBucketPolicy" or "ObjectLockedByBucketPolicy" in str(exc):
+                      print(f"[WARN] Mantido temporariamente no R2 (Bucket Lock 48h): {key}")
+                  else:
+                      raise
+
           key_archive = prefix + os.path.basename(archive)
           key_checksum = prefix + os.path.basename(checksum)
           key_dotfiles = prefix + os.path.basename(dotfiles)
           key_dotfiles_checksum = prefix + os.path.basename(dotfiles_checksum)
 
           print(f"Iniciando upload para Cloudflare R2 ({prefix})...")
-          s3.upload_file(archive, "{{ r2_bucket }}", key_archive)
-          s3.upload_file(checksum, "{{ r2_bucket }}", key_checksum)
+          upload_idempotent(archive, key_archive)
+          upload_idempotent(checksum, key_checksum)
           if os.path.exists(dotfiles):
-              s3.upload_file(dotfiles, "{{ r2_bucket }}", key_dotfiles)
-              s3.upload_file(dotfiles_checksum, "{{ r2_bucket }}", key_dotfiles_checksum)
+              upload_idempotent(dotfiles, key_dotfiles)
+              upload_idempotent(dotfiles_checksum, key_dotfiles_checksum)
               print("Upload do pacote cifrado de dotfiles concluído!")
           print("Upload no Cloudflare R2 concluído com sucesso!")
 
           # Política de retenção no Cloudflare R2 (exatamente 3 cópias + seus .sha256)
-          objs = s3.list_objects_v2(Bucket="{{ r2_bucket }}", Prefix=prefix)
+          objs = s3.list_objects_v2(Bucket=bucket, Prefix=prefix)
           if "Contents" in objs:
               all_keys = [o["Key"] for o in objs["Contents"]]
               infra_archs = sorted([k for k in all_keys if os.path.basename(k).startswith(arch_pref) and k.endswith(".tar.gz")], reverse=True)
               keep_infra = set(infra_archs[:keep]) | {f"{k}.sha256" for k in infra_archs[:keep]}
               for k in all_keys:
                   if os.path.basename(k).startswith(arch_pref) and k not in keep_infra:
-                      s3.delete_object(Bucket="{{ r2_bucket }}", Key=k)
-                      print("Removido snapshot antigo no R2:", k)
+                      delete_if_unlocked(k, "snapshot")
 
               dot_archs = sorted([k for k in all_keys if os.path.basename(k).startswith(dot_pref) and k.endswith(".tar.gz.enc")], reverse=True)
               keep_dot = set(dot_archs[:keep]) | {f"{k}.sha256" for k in dot_archs[:keep]}
               for k in all_keys:
                   if os.path.basename(k).startswith(dot_pref) and k not in keep_dot:
-                      s3.delete_object(Bucket="{{ r2_bucket }}", Key=k)
-                      print("Removido dotfiles antigo no R2:", k)
+                      delete_if_unlocked(k, "dotfiles")
           PYR2
+      environment:
+        R2_ENDPOINT: "{{ r2_endpoint }}"
+        R2_ACCESS_KEY: "{{ r2_access_key }}"
+        R2_SECRET_KEY: "{{ r2_secret_key }}"
       register: r2_upload_res
       changed_when: true
 
